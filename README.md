@@ -16,6 +16,7 @@ engine/session helpers used by both the seeder and the API.
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) (Python 3.12 is installed by uv if missing)
+- Node.js 24 (≥ 24.12) with npm 11, for the frontend
 - Docker with Compose v2
 - GNU make
 
@@ -23,7 +24,7 @@ engine/session helpers used by both the seeder and the API.
 
 ```bash
 cp .env.example .env   # adjust if needed
-make setup             # Python deps (uv workspace) + git hooks
+make setup             # Python deps (uv workspace), frontend deps (npm ci) + git hooks
 make up                # start db, run the seeder, start the api and adminer
 ```
 
@@ -138,13 +139,25 @@ curl 'localhost:5000/iris/setosa?per_page=500'
 | Command                 | What it does                                                    |
 |-------------------------|-----------------------------------------------------------------|
 | `make setup`            | Install deps and pre-commit hooks                               |
-| `make format`           | ruff format + autofix                                           |
-| `make check`            | Lint (ruff), type check (mypy strict) and unit tests — run before committing |
-| `make test`             | Unit tests on SQLite in memory (coverage must stay ≥ 90 %)      |
+| `make format`           | ruff format + autofix, Prettier + ESLint --fix (frontend)       |
+| `make check`            | Lint, type check and unit tests (Python + frontend) — run before committing |
+| `make test`             | Python unit tests on SQLite in memory + Vitest (coverage must stay ≥ 90 % for both) |
 | `make test-integration` | Starts `db` and runs the PostgreSQL tests against `iris_test`   |
 | `make up` / `make down` / `make logs` | Docker Compose                                    |
 | `make help`             | All commands                                                    |
 
 Python is a uv workspace (`common`, `seeder`, `api`); add dependencies with
-`uv add --package <member> <pkg>`. The work follows [`docs/PLAN.md`](docs/PLAN.md), one step at a time;
+`uv add --package <member> <pkg>`. The frontend (`frontend/`, Vue 3 + TypeScript + Vite) uses npm:
+`npm --prefix frontend install <pkg>`; `make format/lint/typecheck/test/check` also run ESLint, Prettier,
+vue-tsc and Vitest (coverage ≥ 90 %) on it.
+
+To work on the frontend, keep the API running (`make up`) and start the Vite dev server, which proxies
+`/api/*` to `http://localhost:5000` with the `/api` prefix removed:
+
+```bash
+npm --prefix frontend run dev    # http://localhost:5173
+npm --prefix frontend run build  # type check + production build into frontend/dist/
+```
+
+The work follows [`docs/PLAN.md`](docs/PLAN.md), one step at a time;
 each service has a `CLAUDE.md` with its own rules.

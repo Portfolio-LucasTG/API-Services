@@ -67,7 +67,7 @@ Adding dependencies:
 - Small modules with one responsibility; no business logic in Flask route functions beyond parsing → querying → serialising.
 
 ### Testing
-- Every feature ships with tests in the same step. Coverage must stay ≥ 90 % (enforced by pytest-cov).
+- Every feature ships with tests in the same step. Coverage must stay ≥ 90 % (enforced by pytest-cov and Vitest).
 - Unit tests run against SQLite in memory through the app factory / session factory. Do not mock SQLAlchemy.
 - Tests that need real PostgreSQL behaviour (upsert, numeric types) are marked `@pytest.mark.integration`
   and use `TEST_DATABASE_URL`; they are skipped automatically when it is not set.
