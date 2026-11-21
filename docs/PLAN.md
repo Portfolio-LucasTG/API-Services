@@ -156,13 +156,13 @@ ends with `SELECT species, count(*) FROM iris GROUP BY 1` = 50/50/50.
 ---
 
 ## Step 9 — Frontend scaffold
-- [ ] `npm create vue@latest frontend` with TypeScript, Router, Vitest, ESLint, Prettier (no Pinia, no JSX, no e2e).
+- [x] `npm create vue@latest frontend` with TypeScript, Router, Vitest, ESLint, Prettier (no Pinia, no JSX, no e2e).
       Keep the existing `frontend/CLAUDE.md`.
-- [ ] Ensure scripts `lint`, `format`, `format:check`, `type-check`, `test:unit` (with `--coverage`, `@vitest/coverage-v8`)
-      exist; ESLint runs with `--max-warnings=0`; coverage thresholds 80 % in `vitest.config.ts`.
-- [ ] `vite.config.ts` dev proxy `/api` → `http://localhost:5000` with prefix rewrite.
-- [ ] Remove the scaffold's demo components/tests.
-- [ ] Update `README.md` with what this step changes for users (services, URLs, endpoints, commands, env vars).
+- [x] Ensure scripts `lint`, `format`, `format:check`, `type-check`, `test:unit` (with `--coverage`, `@vitest/coverage-v8`)
+      exist; ESLint runs with `--max-warnings=0`; coverage thresholds 90 % in `vitest.config.ts`.
+- [x] `vite.config.ts` dev proxy `/api` → `http://localhost:5000` with prefix rewrite.
+- [x] Remove the scaffold's demo components/tests.
+- [x] Update `README.md` with what this step changes for users (services, URLs, endpoints, commands, env vars).
 
 **Done when:** `make check` (now including frontend) passes; `npm run build` passes.
 
@@ -191,7 +191,7 @@ ends with `SELECT species, count(*) FROM iris GROUP BY 1` = 50/50/50.
 ---
 
 ## Step 12 — Frontend container + full stack
-- [ ] `frontend/Dockerfile` (node:22-alpine build → nginx:alpine), `nginx.conf` with SPA fallback and `/api/` proxy.
+- [ ] `frontend/Dockerfile` (node:24-alpine build → nginx:alpine), `nginx.conf` with SPA fallback and `/api/` proxy.
 - [ ] Compose `frontend`: `depends_on: api: condition: service_healthy`, port `${FRONTEND_PORT}:80`.
 - [ ] Update `README.md` with what this step changes for users (services, URLs, endpoints, commands, env vars).
 
