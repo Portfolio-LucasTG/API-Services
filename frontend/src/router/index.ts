@@ -2,7 +2,7 @@ import { h } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
 export const routes: RouteRecordRaw[] = [
-  // shortcut: placeholder home page, replaced by the species views in Step 11
+  // shortcut: placeholder home page, replaced by the species views in Step 14
   { path: '/', component: { render: () => h('h1', 'Iris Explorer') } },
 ]
 
