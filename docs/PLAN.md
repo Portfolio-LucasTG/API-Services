@@ -168,7 +168,119 @@ ends with `SELECT species, count(*) FROM iris GROUP BY 1` = 50/50/50.
 
 ---
 
-## Step 10 — Frontend API client
+## Step 10 — Local Kubernetes with kind + Kustomize
+The backend stack (db, seeder, API) on a local kind cluster, started with one command. The frontend joins the cluster
+in Step 15, together with its container. Compose stays as it is: the kind targets use a `k8s-` prefix because
+`make up` / `make down` already run Compose.
+
+- [ ] `k8s/base/`: `namespace.yaml` (`iris`), `postgres/`, `seeder/`, `api/`, `ingress.yaml`, `kustomization.yaml`.
+      Non-secret config (`LOG_LEVEL`, `DATASET_PATH=/app/seeder/data/Iris.csv`, so the cluster never downloads
+      from Kaggle, `SEED_ALLOW_FALLBACK`) in a `configMapGenerator`.
+- [ ] PostgreSQL written by hand (no Helm chart): `StatefulSet` (`postgres:17-alpine`, 1 replica) with a
+      `volumeClaimTemplates` PVC, headless `Service` `db` (so `DATABASE_URL` keeps host `db`), readiness probe `pg_isready`.
+- [ ] Seeder as a `Job` (`backoffLimit` 2, `ttlSecondsAfterFinished` so a re-deploy can recreate it) with an
+      initContainer that loops on `pg_isready -h db` until Postgres accepts connections.
+      It reuses the existing upsert, so running it twice keeps 150 rows.
+- [ ] API as `Deployment` + `Service` (`api:5000`), readiness and liveness probes on `/health`,
+      `resources.requests`/`limits` on every container, non-root like the image.
+- [ ] `HorizontalPodAutoscaler` on the API (CPU target 70 %); it scales freely because the API is read-only and stateless.
+      `make k8s-cluster` installs metrics-server (with `--kubelet-insecure-tls`, needed on kind).
+- [ ] Ingress (ingress-nginx): `/api` → `api` with the `/api` prefix stripped (same contract as nginx and Vite).
+      The rewrite annotation applies to a whole Ingress, so the API route is its own Ingress object
+      (Step 15 adds a second one for `/` → `frontend`).
+- [ ] `k8s/overlays/dev/` (1 replica everywhere, low requests/limits, HPA `maxReplicas: 1`) and
+      `k8s/overlays/prod/` (API 3 replicas, HPA 3–6, higher limits). Images `iris-seeder` and `iris-api`
+      set with the Kustomize `images:` field (tag `dev` for local builds).
+- [ ] Secrets: `secretGenerator` in each overlay reads `secrets.env` (gitignored) next to the `kustomization.yaml`;
+      a committed `secrets.env.example` lists the keys (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
+      `DATABASE_URL`). Kustomize can't read files outside the overlay folder, so the root `.env` isn't reused.
+      No secret in git: add `k8s/**/secrets.env` to `.gitignore`.
+- [ ] `k8s/kind-config.yaml`: one control-plane node labelled `ingress-ready=true`, `extraPortMappings` 80 and 443,
+      so the Ingress answers on `http://localhost`.
+- [ ] Makefile: `k8s-cluster` (kind cluster + ingress-nginx + metrics-server, waits until ready, skipped if the cluster
+      exists), `k8s-build` (seeder and API images, tag `dev`), `k8s-load` (`kind load docker-image`), `k8s-deploy`
+      (deletes the old seeder Job, `kubectl apply -k k8s/overlays/dev`, waits with `kubectl wait`), `k8s-up` (runs all of
+      the above in order, like `make up` for Compose), `k8s-down` (deletes the namespace, keeps the cluster),
+      `k8s-destroy` (deletes the cluster). `k8s-smoke`: the API checks of `make smoke` against `http://localhost/api`.
+- [ ] Add the `k8s-*` targets to the Commands section of the root `CLAUDE.md`.
+- [ ] README: merge `## Requirements` and `## Getting started` into `## Install and Setup`, then add a "Kubernetes (kind)"
+      part to it: prerequisites (Docker, kind, kubectl, make; inside WSL 2 on Windows), `make k8s-up` / `make k8s-down` /
+      `make k8s-destroy`, URLs (`http://localhost/api/health`, `http://localhost/api/iris/setosa`), the alternative
+      without Ingress (`kubectl -n iris port-forward svc/api 5000:5000`), and a note on giving WSL more memory with
+      `%UserProfile%\.wslconfig` (`[wsl2]` `memory=8GB`, then `wsl --shutdown`).
+- [ ] README: Mermaid diagram of the cluster: Ingress → API → `db` StatefulSet + PVC, seeder Job → `db`,
+      HPA → API Deployment, ConfigMap and Secret used by the pods.
+- [ ] Tests: `kubectl kustomize k8s/overlays/dev` and `k8s/overlays/prod` render without errors (run in CI from Step 11).
+
+**Done when:** `make check` passes; from no cluster, `make k8s-up && make k8s-smoke` prints `smoke OK`;
+`kubectl -n iris exec statefulset/db -- psql -U iris -c "SELECT count(*) FROM iris"` = 150 after running the seeder
+Job twice; `kubectl -n iris get hpa api` shows a CPU value (not `<unknown>`); `make k8s-destroy` removes the cluster;
+`git status` shows no `secrets.env`.
+
+---
+
+## Step 11 — CI with GitHub Actions + end-to-end test on kind
+The existing `python` and `frontend` jobs in `.github/workflows/ci.yml` are the quality stage. This step adds
+the next two stages to the same workflow instead of repeating lint and tests.
+
+- [ ] Stage 1 (quality): the existing `python` (ruff, mypy, pytest with integration) and `frontend` jobs, plus a
+      `kubectl kustomize` render of both overlays. `compose` stays as it is.
+- [ ] Stage 2 `images` (`needs: [python, frontend]`): build `iris-seeder` and `iris-api` with
+      `docker/build-push-action`, push to `ghcr.io/<owner>/iris-*:<commit SHA>` with `GITHUB_TOKEN`
+      (`permissions: packages: write`). Push only on `main`; on pull requests, build without pushing.
+      Make the GHCR packages public so kind and Argo CD can pull them without credentials.
+- [ ] Stage 3 `e2e-kind` (`needs: images`): `helm/kind-action` with `k8s/kind-config.yaml`, install ingress-nginx,
+      create `secrets.env` from `secrets.env.example`, point the dev overlay at the SHA-tagged images
+      (`kustomize edit set image`, on main) or at images loaded with `kind load` (on PRs), `kubectl apply -k`,
+      `kubectl wait` for the seeder Job (`condition=complete`) and the Deployments (`condition=available`),
+      then `make k8s-smoke` (curl on `/api`). On failure, print `kubectl get pods` and the pod logs.
+- [ ] Any failing step fails the workflow (no `continue-on-error`).
+- [ ] Workflow status badge at the top of the README.
+- [ ] README `## Install and Setup`: how images are published (GHCR, tag = commit SHA) and how to run the cluster from
+      the published images instead of building them (`make k8s-deploy IMAGE_TAG=<sha>` skipping `k8s-build`/`k8s-load`;
+      add the `IMAGE_TAG` variable to the Makefile).
+- [ ] README: Mermaid diagram of the pipeline: push → python + frontend (lint/tests) → build + push to GHCR → e2e on kind.
+
+**Done when:** `make check` passes; a push to `main` runs all jobs green; the `ghcr.io/...:<sha>` images exist;
+breaking `/health` on a branch makes `e2e-kind` fail (try it, then revert).
+
+---
+
+## Step 12 — GitOps with Argo CD
+- [ ] `make argocd`: installs Argo CD in the kind cluster (pinned version), waits until ready, applies
+      `k8s/argocd/application.yaml`: an `Application` pointing at `k8s/overlays/dev` of this repository (`main`),
+      namespace `iris`, `syncPolicy.automated` with `selfHeal: true` and `prune: true`, `CreateNamespace=true`.
+- [ ] The dev overlay uses the GHCR images (`ghcr.io/<owner>/iris-*`). `make k8s-deploy` keeps working locally
+      by setting the image back to the local `dev` tag before applying.
+- [ ] Sync waves (`argocd.argoproj.io/sync-wave`): Postgres 0 → seeder Job 1 → API 2 (the frontend joins wave 2 in Step 15).
+      The seeder Job gets `argocd.argoproj.io/sync-options: Replace=true` because a Job can't be updated in place.
+- [ ] Secret: Argo CD can't read the gitignored `secrets.env`, so the dev overlay stops generating the Secret and only
+      references `iris-secrets`. `make argocd`, `make k8s-deploy` and the `e2e-kind` job create it from `secrets.env`
+      (`kubectl create secret generic --from-env-file ... --dry-run=client -o yaml | kubectl apply -f -`).
+      The prod overlay keeps its `secretGenerator`. No secret in git.
+- [ ] CI change: after `images` on `main`, a job runs `kustomize edit set image ...=<sha>` in `k8s/overlays/dev`,
+      commits `[Plan] chore(deploy): use images <sha> [skip ci]` (no loop) and pushes with `contents: write`.
+      CI never runs `kubectl` against a real cluster: Argo CD pulls the change (pull model). `e2e-kind` stays,
+      it only tests the manifests in a throwaway cluster.
+- [ ] README `## Install and Setup`: `make argocd`, open the UI with `kubectl -n argocd port-forward svc/argocd-server 8443:443`
+      (https://localhost:8443), get the admin password with
+      `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d`,
+      register the Application (`kubectl apply -f k8s/argocd/application.yaml`).
+- [ ] README section "Self-heal demo": `kubectl -n iris delete deployment api`, Argo CD recreates it within seconds;
+      placeholder for a screenshot/GIF (`docs/images/argocd-self-heal.gif`).
+- [ ] README note: in a real setup the application repo and the manifests repo are separate (CI tag commits don't
+      pollute the app history or trigger app CI, manifest access is restricted separately, one manifests repo can
+      serve several apps and environments); here they share one repo to keep the evaluation simple.
+- [ ] README: Mermaid diagram of the GitOps flow: dev push → CI builds and pushes to GHCR → CI commits the new tag →
+      Argo CD detects the change → syncs the cluster.
+
+**Done when:** `make check` passes; after `make k8s-cluster && make argocd`, the Application is `Synced` and `Healthy`;
+a push to `main` ends with a CI tag commit and Argo CD rolling out that SHA with no `kubectl apply` from anyone;
+deleting the API Deployment by hand is undone by Argo CD.
+
+---
+
+## Step 13 — Frontend API client
 - [ ] `src/api/types.ts` mirroring the contract; `src/api/iris.ts` with `listIris` / `getIris`; an `ApiError` class
       carrying `status`, `code`, `message`.
 - [ ] Tests: query string building (omits empty filters, adds pagination only when enabled), successful parse,
@@ -179,7 +291,7 @@ ends with `SELECT species, count(*) FROM iris GROUP BY 1` = 50/50/50.
 
 ---
 
-## Step 11 — Frontend screens
+## Step 14 — Frontend screens
 - [ ] Router, `SpeciesTabs`, `IrisTable`, `IrisFilters`, `PaginationControls`, `ErrorBanner`,
       `useIrisList` (URL query ⇄ state), `SpeciesListView`, `IrisDetailView`, `NotFoundView`.
 - [ ] Tests: filters apply/clear update the route query; pagination toggle and next/prev; loading/empty/error states;
@@ -190,18 +302,27 @@ ends with `SELECT species, count(*) FROM iris GROUP BY 1` = 50/50/50.
 
 ---
 
-## Step 12 — Frontend container + full stack
+## Step 15 — Frontend container + full stack (Compose and Kubernetes)
 - [ ] `frontend/Dockerfile` (node:24-alpine build → nginx:alpine), `nginx.conf` with SPA fallback and `/api/` proxy.
 - [ ] Compose `frontend`: `depends_on: api: condition: service_healthy`, port `${FRONTEND_PORT}:80`.
+- [ ] Kubernetes: `k8s/base/frontend/` with `Deployment` + `Service` (`frontend:80`), readiness and liveness probes on `/`,
+      requests/limits, non-root; dev 1 replica, prod 3 replicas; image `iris-frontend` in the overlays' `images:`.
+      A second Ingress routes `/` → `frontend`. Argo CD sync wave 2.
+- [ ] Makefile: `k8s-build` / `k8s-load` include `iris-frontend`; `k8s-smoke` also checks `http://localhost/` and
+      `http://localhost/api/iris/virginica/150` (the same URLs as `make smoke`, without the port).
+- [ ] CI: the `images` job builds and pushes `iris-frontend`; the tag commit of Step 12 updates it too.
+- [ ] README: add the frontend to the cluster diagram (Ingress → frontend) and its URLs (`http://localhost`,
+      port-forward `kubectl -n iris port-forward svc/frontend 8080:80`).
 - [ ] Update `README.md` with what this step changes for users (services, URLs, endpoints, commands, env vars).
 
-**Done when:** `make up && make smoke` prints `smoke OK`; http://localhost:8080 works.
+**Done when:** `make up && make smoke` prints `smoke OK`; http://localhost:8080 works;
+`make k8s-up && make k8s-smoke` prints `smoke OK` and http://localhost shows the UI; Argo CD syncs the frontend.
 
 ---
 
-## Step 13 — Polish
+## Step 16 — Polish
 - [ ] README: architecture diagram (Mermaid), endpoints with examples, dev workflow, how to run tests.
-- [ ] CI green on GitHub (python, frontend, compose jobs).
+- [ ] CI green on GitHub (python, frontend, compose, images, e2e-kind, deploy-tag jobs).
 - [ ] Run `code-reviewer` on the whole repo (`git diff` against the first commit) and fix findings.
 - [ ] Update `README.md` with what this step changes for users (services, URLs, endpoints, commands, env vars).
 
