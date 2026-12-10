@@ -173,44 +173,44 @@ The backend stack (db, seeder, API) on a local kind cluster, started with one co
 in Step 15, together with its container. Compose stays as it is: the kind targets use a `k8s-` prefix because
 `make up` / `make down` already run Compose.
 
-- [ ] `k8s/base/`: `namespace.yaml` (`iris`), `postgres/`, `seeder/`, `api/`, `ingress.yaml`, `kustomization.yaml`.
+- [x] `k8s/base/`: `namespace.yaml` (`iris`), `postgres/`, `seeder/`, `api/`, `ingress.yaml`, `kustomization.yaml`.
       Non-secret config (`LOG_LEVEL`, `DATASET_PATH=/app/seeder/data/Iris.csv`, so the cluster never downloads
       from Kaggle, `SEED_ALLOW_FALLBACK`) in a `configMapGenerator`.
-- [ ] PostgreSQL written by hand (no Helm chart): `StatefulSet` (`postgres:17-alpine`, 1 replica) with a
+- [x] PostgreSQL written by hand (no Helm chart): `StatefulSet` (`postgres:17-alpine`, 1 replica) with a
       `volumeClaimTemplates` PVC, headless `Service` `db` (so `DATABASE_URL` keeps host `db`), readiness probe `pg_isready`.
-- [ ] Seeder as a `Job` (`backoffLimit` 2, `ttlSecondsAfterFinished` so a re-deploy can recreate it) with an
+- [x] Seeder as a `Job` (`backoffLimit` 2, `ttlSecondsAfterFinished` so a re-deploy can recreate it) with an
       initContainer that loops on `pg_isready -h db` until Postgres accepts connections.
       It reuses the existing upsert, so running it twice keeps 150 rows.
-- [ ] API as `Deployment` + `Service` (`api:5000`), readiness and liveness probes on `/health`,
+- [x] API as `Deployment` + `Service` (`api:5000`), readiness and liveness probes on `/health`,
       `resources.requests`/`limits` on every container, non-root like the image.
-- [ ] `HorizontalPodAutoscaler` on the API (CPU target 70 %); it scales freely because the API is read-only and stateless.
+- [x] `HorizontalPodAutoscaler` on the API (CPU target 70 %); it scales freely because the API is read-only and stateless.
       `make k8s-cluster` installs metrics-server (with `--kubelet-insecure-tls`, needed on kind).
-- [ ] Ingress (ingress-nginx): `/api` → `api` with the `/api` prefix stripped (same contract as nginx and Vite).
+- [x] Ingress (ingress-nginx): `/api` → `api` with the `/api` prefix stripped (same contract as nginx and Vite).
       The rewrite annotation applies to a whole Ingress, so the API route is its own Ingress object
       (Step 15 adds a second one for `/` → `frontend`).
-- [ ] `k8s/overlays/dev/` (1 replica everywhere, low requests/limits, HPA `maxReplicas: 1`) and
+- [x] `k8s/overlays/dev/` (1 replica everywhere, low requests/limits, HPA `maxReplicas: 1`) and
       `k8s/overlays/prod/` (API 3 replicas, HPA 3–6, higher limits). Images `iris-seeder` and `iris-api`
       set with the Kustomize `images:` field (tag `dev` for local builds).
-- [ ] Secrets: `secretGenerator` in each overlay reads `secrets.env` (gitignored) next to the `kustomization.yaml`;
+- [x] Secrets: `secretGenerator` in each overlay reads `secrets.env` (gitignored) next to the `kustomization.yaml`;
       a committed `secrets.env.example` lists the keys (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
       `DATABASE_URL`). Kustomize can't read files outside the overlay folder, so the root `.env` isn't reused.
       No secret in git: add `k8s/**/secrets.env` to `.gitignore`.
-- [ ] `k8s/kind-config.yaml`: one control-plane node labelled `ingress-ready=true`, `extraPortMappings` 80 and 443,
+- [x] `k8s/kind-config.yaml`: one control-plane node labelled `ingress-ready=true`, `extraPortMappings` 80 and 443,
       so the Ingress answers on `http://localhost`.
-- [ ] Makefile: `k8s-cluster` (kind cluster + ingress-nginx + metrics-server, waits until ready, skipped if the cluster
+- [x] Makefile: `k8s-cluster` (kind cluster + ingress-nginx + metrics-server, waits until ready, skipped if the cluster
       exists), `k8s-build` (seeder and API images, tag `dev`), `k8s-load` (`kind load docker-image`), `k8s-deploy`
       (deletes the old seeder Job, `kubectl apply -k k8s/overlays/dev`, waits with `kubectl wait`), `k8s-up` (runs all of
       the above in order, like `make up` for Compose), `k8s-down` (deletes the namespace, keeps the cluster),
       `k8s-destroy` (deletes the cluster). `k8s-smoke`: the API checks of `make smoke` against `http://localhost/api`.
-- [ ] Add the `k8s-*` targets to the Commands section of the root `CLAUDE.md`.
-- [ ] README: merge `## Requirements` and `## Getting started` into `## Install and Setup`, then add a "Kubernetes (kind)"
+- [x] Add the `k8s-*` targets to the Commands section of the root `CLAUDE.md`.
+- [x] README: merge `## Requirements` and `## Getting started` into `## Install and Setup`, then add a "Kubernetes (kind)"
       part to it: prerequisites (Docker, kind, kubectl, make; inside WSL 2 on Windows), `make k8s-up` / `make k8s-down` /
       `make k8s-destroy`, URLs (`http://localhost/api/health`, `http://localhost/api/iris/setosa`), the alternative
       without Ingress (`kubectl -n iris port-forward svc/api 5000:5000`), and a note on giving WSL more memory with
       `%UserProfile%\.wslconfig` (`[wsl2]` `memory=8GB`, then `wsl --shutdown`).
-- [ ] README: Mermaid diagram of the cluster: Ingress → API → `db` StatefulSet + PVC, seeder Job → `db`,
+- [x] README: Mermaid diagram of the cluster: Ingress → API → `db` StatefulSet + PVC, seeder Job → `db`,
       HPA → API Deployment, ConfigMap and Secret used by the pods.
-- [ ] Tests: `kubectl kustomize k8s/overlays/dev` and `k8s/overlays/prod` render without errors (run in CI from Step 11).
+- [x] Tests: `kubectl kustomize k8s/overlays/dev` and `k8s/overlays/prod` render without errors (run in CI from Step 11).
 
 **Done when:** `make check` passes; from no cluster, `make k8s-up && make k8s-smoke` prints `smoke OK`;
 `kubectl -n iris exec statefulset/db -- psql -U iris -c "SELECT count(*) FROM iris"` = 150 after running the seeder
