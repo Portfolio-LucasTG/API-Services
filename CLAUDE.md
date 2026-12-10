@@ -49,7 +49,14 @@ make test-integration  # starts the db container and runs pytest -m integration
 make check             # lint + typecheck + test  ← run before saying a step is done
 make up / down / logs  # docker compose
 make smoke             # curl the running stack end to end
+make k8s-up            # kind cluster + build/load images + apply k8s/overlays/dev (k8s-cluster, k8s-build, k8s-load, k8s-deploy)
+make k8s-smoke         # API checks through the Ingress on http://localhost/api
+make k8s-down          # delete the iris namespace (keeps the cluster)
+make k8s-destroy       # delete the kind cluster
 ```
+
+Kubernetes manifests live in `k8s/` (Kustomize `base/` + `overlays/dev|prod/`). Secrets come from the
+gitignored `k8s/overlays/<env>/secrets.env` (copy `secrets.env.example`); never commit it.
 
 Adding dependencies:
 - Python: `uv add --package iris-api flask` (never `pip install`, never edit lock files by hand).

@@ -3,24 +3,26 @@
 Loads the [Iris Species](https://www.kaggle.com/datasets/uciml/iris) dataset into PostgreSQL
 and serves it through a read-only Flask REST API.
 
-| Service   | What it does                                          | Runs with      |
-|-----------|-------------------------------------------------------|----------------|
-| `db`      | PostgreSQL 17                                         | Docker Compose |
-| `seeder`  | One-shot job: gets the CSV and upserts it into `iris` | Docker Compose |
-| `adminer` | Web DB browser (dev only, bound to localhost)         | Docker Compose |
-| `api`     | Flask REST API (read-only, gunicorn)                  | Docker Compose |
+| Service   | What it does                                          | Runs with                  |
+|-----------|-------------------------------------------------------|----------------------------|
+| `db`      | PostgreSQL 17                                         | Docker Compose, kind       |
+| `seeder`  | One-shot job: gets the CSV and upserts it into `iris` | Docker Compose, kind       |
+| `adminer` | Web DB browser (dev only, bound to localhost)         | Docker Compose             |
+| `api`     | Flask REST API (read-only, gunicorn)                  | Docker Compose, kind       |
 
 A shared library, `common/` (`iris_common`), holds the SQLAlchemy `Iris` model and the
 engine/session helpers used by both the seeder and the API.
 
-## Requirements
+## Install and Setup
+
+Requirements:
 
 - [uv](https://docs.astral.sh/uv/) (Python 3.12 is installed by uv if missing)
 - Node.js 24 (≥ 24.12) with npm 11, for the frontend
 - Docker with Compose v2
 - GNU make
 
-## Getting started
+### Docker Compose
 
 ```bash
 cp .env.example .env   # adjust if needed
@@ -37,6 +39,62 @@ running it again (`docker compose run --rm seeder`) leaves exactly 150 rows.
 | `localhost:5432`                      | PostgreSQL (localhost only; databases `iris` and `iris_test`) |
 | http://localhost:5000/health          | API health check                                            |
 | http://localhost:5000/iris/setosa     | API: list one species                                       |
+
+### Kubernetes (kind)
+
+The backend (db, seeder, API) also runs on a local [kind](https://kind.sigs.k8s.io/) cluster, with manifests
+in [`k8s/`](k8s/) (Kustomize: `base/` plus `overlays/dev` and `overlays/prod`). The frontend joins it in a later step.
+
+Extra requirements: [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation) and
+[kubectl](https://kubernetes.io/docs/tasks/tools/) (it includes Kustomize). On Windows, run everything inside WSL 2.
+Ports 80 and 443 on the host must be free.
+
+```bash
+cp k8s/overlays/dev/secrets.env.example k8s/overlays/dev/secrets.env   # gitignored, adjust if needed
+make k8s-up       # kind cluster + ingress-nginx + metrics-server, build and load the images, deploy, wait
+make k8s-smoke    # API checks through the Ingress
+make k8s-down     # delete the iris namespace (data included), keep the cluster
+make k8s-destroy  # delete the cluster
+```
+
+`make k8s-up` runs `k8s-cluster` (creates the cluster only if missing, then installs or repairs the add-ons), `k8s-build`, `k8s-load` and `k8s-deploy`.
+After changing code, `make k8s-build k8s-load k8s-deploy` redeploys; `k8s-deploy` recreates the seeder Job,
+which upserts again (still 150 rows), and restarts the API pods so they run the new image. All `kubectl` calls use the context `kind-iris`.
+
+| URL                                    | What                     |
+|----------------------------------------|--------------------------|
+| http://localhost/api/health            | API health check         |
+| http://localhost/api/iris/setosa       | API: list one species    |
+
+Without the Ingress: `kubectl -n iris port-forward svc/api 5000:5000`, then http://localhost:5000/health.
+
+```mermaid
+flowchart LR
+  user([Browser / curl]) -->|http://localhost/api| ing[Ingress<br/>ingress-nginx, strips /api]
+  subgraph ns[namespace iris]
+    ing --> svc[Service api:5000]
+    svc --> api[Deployment api<br/>gunicorn]
+    hpa[HPA<br/>CPU 70 %] -.scales.-> api
+    api --> db[(StatefulSet db<br/>PostgreSQL 17)]
+    db --- pvc[(PVC data)]
+    seeder[Job seeder<br/>waits for db, upserts CSV] --> db
+    cm[ConfigMap iris-config] -.env.-> api & seeder
+    sec[Secret iris-secrets] -.env.-> api & seeder & db
+  end
+```
+
+The dev overlay runs one replica of everything with small requests/limits (HPA max 1); the prod overlay runs
+three API replicas, autoscaled 3–6. Each overlay builds the Secret `iris-secrets` from its own `secrets.env`
+(keys in `secrets.env.example`); Kustomize can't read the root `.env`.
+
+If pods stay `Pending` or get `OOMKilled`, give WSL more memory in `%UserProfile%\.wslconfig`:
+
+```ini
+[wsl2]
+memory=8GB
+```
+
+then run `wsl --shutdown` from Windows and start Docker again.
 
 ## Configuration
 
@@ -144,6 +202,7 @@ curl 'localhost:5000/iris/setosa?per_page=500'
 | `make test`             | Python unit tests on SQLite in memory + Vitest (coverage must stay ≥ 90 % for both) |
 | `make test-integration` | Starts `db` and runs the PostgreSQL tests against `iris_test`   |
 | `make up` / `make down` / `make logs` | Docker Compose                                    |
+| `make k8s-up` / `make k8s-smoke` / `make k8s-down` / `make k8s-destroy` | Kubernetes (kind), see above |
 | `make help`             | All commands                                                    |
 
 Python is a uv workspace (`common`, `seeder`, `api`); add dependencies with

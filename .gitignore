@@ -1,6 +1,7 @@
 # env
 .env
 .venv/
+k8s/**/secrets.env
 
 # python
 __pycache__/
