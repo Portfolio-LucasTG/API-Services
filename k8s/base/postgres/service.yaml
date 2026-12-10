@@ -1,0 +1,14 @@
+# Headless, so DATABASE_URL keeps host `db` like in Compose.
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+  labels:
+    app: db
+spec:
+  clusterIP: None
+  selector:
+    app: db
+  ports:
+    - name: postgres
+      port: 5432

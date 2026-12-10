@@ -1,0 +1,58 @@
+# A Job's pod template is immutable: `make k8s-deploy` deletes the old Job before applying.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seeder
+  labels:
+    app: seeder
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app: seeder
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      initContainers:
+        - name: wait-for-db
+          image: postgres:17-alpine
+          # -U: uid 10001 has no passwd entry, so pg_isready needs a user name (it never logs in).
+          command: ["sh", "-c", "until pg_isready -h db -p 5432 -U postgres; do echo waiting for db; sleep 2; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      containers:
+        - name: seeder
+          image: iris-seeder
+          envFrom:
+            - configMapRef:
+                name: iris-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: iris-secrets
+                  key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

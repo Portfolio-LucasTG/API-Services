@@ -1,0 +1,48 @@
+# Production-like: three API replicas, autoscaled 3–6, higher limits.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+
+secretGenerator:
+  - name: iris-secrets
+    namespace: iris
+    envs:
+      - secrets.env
+
+# shortcut: local `dev` tag; Steps 11/12 switch to the GHCR images tagged with the commit SHA.
+images:
+  - name: iris-seeder
+    newTag: dev
+  - name: iris-api
+    newTag: dev
+
+patches:
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 6
+  - target:
+      kind: Deployment
+      name: api
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: {cpu: 250m, memory: 256Mi}
+          limits: {cpu: "1", memory: 512Mi}
+  - target:
+      kind: StatefulSet
+      name: db
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: {cpu: 250m, memory: 512Mi}
+          limits: {cpu: "1", memory: 1Gi}
