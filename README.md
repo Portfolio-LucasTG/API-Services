@@ -1,5 +1,7 @@
 # Iris Explorer
 
+[![CI](https://github.com/Portfolio-LucasTG/API-Services/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Portfolio-LucasTG/API-Services/actions/workflows/ci.yml)
+
 Loads the [Iris Species](https://www.kaggle.com/datasets/uciml/iris) dataset into PostgreSQL
 and serves it through a read-only Flask REST API.
 
@@ -95,6 +97,32 @@ memory=8GB
 ```
 
 then run `wsl --shutdown` from Windows and start Docker again.
+
+### CI and published images
+
+GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) runs on every pull request and every push to `main`:
+
+```mermaid
+flowchart LR
+  push([Push / pull request]) --> py[python<br/>ruff, mypy, pytest]
+  push --> fe[frontend<br/>lint, types, tests, build]
+  push --> man[manifests<br/>render dev and prod]
+  py & fe & man --> e2e[e2e-kind<br/>build images, deploy to kind, smoke test]
+  e2e -->|main only| ghcr[(GHCR<br/>iris-seeder, iris-api)]
+  py & fe --> compose[compose<br/>docker compose up]
+```
+
+`e2e-kind` runs the same `make k8s-*` targets as above on a throwaway cluster. On `main`, if the smoke test
+passes, it pushes the images it just tested (no rebuild), tagged with the full commit SHA:
+
+- `ghcr.io/portfolio-lucastg/iris-seeder:<commit SHA>`
+- `ghcr.io/portfolio-lucastg/iris-api:<commit SHA>`
+
+Manual setting, once: without it, a red pipeline doesn't block a merge. In the GitHub repository, under
+Settings → Branches, add a rule for `main` that requires the status checks `python`, `frontend`, `manifests`,
+`e2e-kind` and `compose` (`compose` doesn't block the push to GHCR, only the merge).
+Required checks also apply to direct pushes to `main`: a new commit has no checks yet, so changes then go
+through a pull request, unless your account is allowed to bypass the rule.
 
 ## Configuration
 
