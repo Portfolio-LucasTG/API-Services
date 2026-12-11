@@ -224,32 +224,34 @@ The existing `python` and `frontend` jobs in `.github/workflows/ci.yml` are the 
 the Kubernetes manifests and one job, `e2e-kind`, that builds the images once, tests them on a throwaway kind cluster
 and, on `main` only, pushes those same images to GHCR. So GHCR only holds images that passed the end-to-end test.
 
-- [ ] Stage 1 (quality): the existing `python` (ruff, mypy, pytest with integration) and `frontend` jobs, plus a new
+- [x] Stage 1 (quality): the existing `python` (ruff, mypy, pytest with integration) and `frontend` jobs, plus a new
       `manifests` job: copy `secrets.env.example` to `secrets.env` in both overlays (the real files are gitignored, so
       a clean checkout doesn't have them), then `kubectl kustomize` dev and prod. `compose` stays as it is and
       doesn't block the push to GHCR.
-- [ ] Stage 2 `e2e-kind` (`needs: [python, frontend, manifests]`, `timeout-minutes: 30`), on pull requests and on `main`:
+- [x] Stage 2 `e2e-kind` (`needs: [python, frontend, manifests]`, `timeout-minutes: 30`), on pull requests and on `main`:
       install pinned versions of kind and kubectl, create the dev `secrets.env` from `secrets.env.example`, then run the
       same targets as locally: `make k8s-cluster k8s-build k8s-load k8s-deploy k8s-smoke`.
-- [ ] Last steps of `e2e-kind`, only for a push to `main` and only if the smoke test passed: log in to GHCR with
+- [x] Last steps of `e2e-kind`, only for a push to `main` and only if the smoke test passed: log in to GHCR with
       `GITHUB_TOKEN`, `docker tag` the tested `iris-seeder:dev` and `iris-api:dev` images as
       `ghcr.io/portfolio-lucastg/iris-*:<commit SHA>` (GHCR needs the owner in lowercase) and `docker push` them. No rebuild.
-- [ ] Permissions: `contents: read` for the workflow, `packages: write` for `e2e-kind`, `persist-credentials: false` on its
+- [x] Permissions: `contents: read` for the workflow, `packages: write` for `e2e-kind`, `persist-credentials: false` on its
       checkout. A job can't have different permissions per event, so pull requests from branches of this repository also
       get `packages: write`; accepted because the repository has a single maintainer.
-- [ ] On failure, print what is needed to debug: pods, events sorted by time, `describe pods`, logs of all containers and
+- [x] On failure, print what is needed to debug: pods, events sorted by time, `describe pods`, logs of all containers and
       of the ingress-nginx controller.
-- [ ] Any failing step fails the workflow (no `continue-on-error`), and nothing is pushed after a failure.
-- [ ] `concurrency`: a new push to a pull request cancels its older run; runs on `main` are never cancelled.
-- [ ] `LABEL org.opencontainers.image.source` (repository URL) in `seeder/Dockerfile` and `api/Dockerfile`, so GHCR links the
+- [x] Any failing step fails the workflow (no `continue-on-error`), and nothing is pushed after a failure.
+- [x] `concurrency`: a new push to a pull request cancels its older run; runs on `main` are never cancelled.
+- [x] `LABEL org.opencontainers.image.source` (repository URL) in `seeder/Dockerfile` and `api/Dockerfile`, so GHCR links the
       packages to this repository.
-- [ ] Update the comment about "Steps 11/12" in `k8s/overlays/prod/kustomization.yaml`: prod keeps the local `dev` tag.
-- [ ] Workflow status badge at the top of the README.
-- [ ] README `## Install and Setup`: how images are published (GHCR, from `main`, tag = commit SHA) and which checks to mark
-      as required in the GitHub branch settings (`python`, `frontend`, `manifests`, `e2e-kind`). This is a manual
+- [x] Update the comment about "Steps 11/12" in `k8s/overlays/prod/kustomization.yaml`: prod keeps the local `dev` tag.
+- [x] Workflow status badge at the top of the README.
+- [x] README `## Install and Setup`: how images are published (GHCR, from `main`, tag = commit SHA) and which checks to mark
+      as required in the GitHub branch settings (`python`, `frontend`, `manifests`, `e2e-kind`, `compose`). This is a manual
       setting: without it a red pipeline doesn't block a merge.
-- [ ] README: Mermaid diagram of the pipeline: push → python + frontend + manifests → e2e on kind → push to GHCR
+- [x] README: Mermaid diagram of the pipeline: push → python + frontend + manifests → e2e on kind → push to GHCR
       (`main` only).
+- [ ] Verified on GitHub: the "Done when" checks that need a push (green run on `main`, images in GHCR,
+      forced failure on a pull request).
 
 **Done when:** `make check` passes; a push to `main` runs all jobs green; the `ghcr.io/portfolio-lucastg/iris-*:<sha>`
 images exist; a forced failure is caught: on a branch with a pull request, changing the readiness probe path in
