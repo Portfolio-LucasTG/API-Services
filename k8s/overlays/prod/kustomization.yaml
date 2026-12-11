@@ -10,7 +10,7 @@ secretGenerator:
     envs:
       - secrets.env
 
-# shortcut: local `dev` tag; Steps 11/12 switch to the GHCR images tagged with the commit SHA.
+# shortcut: local `dev` tag; use the GHCR images (tag = commit SHA) if prod ever runs on a real cluster.
 images:
   - name: iris-seeder
     newTag: dev

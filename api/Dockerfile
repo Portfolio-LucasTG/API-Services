@@ -23,4 +23,7 @@ RUN uv sync --frozen --no-dev --package iris-api \
 USER 10001
 
 EXPOSE 5000
+# Links the GHCR package to the repository.
+LABEL org.opencontainers.image.source=https://github.com/Portfolio-LucasTG/API-Services
+
 CMD ["gunicorn", "-b", "0.0.0.0:5000", "-w", "2", "iris_api:create_app()"]

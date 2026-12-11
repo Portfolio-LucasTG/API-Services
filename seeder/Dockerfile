@@ -27,4 +27,7 @@ RUN useradd --create-home --uid 10001 app \
     && chown -R app:app /home/app/.cache
 USER 10001
 
+# Links the GHCR package to the repository.
+LABEL org.opencontainers.image.source=https://github.com/Portfolio-LucasTG/API-Services
+
 CMD ["iris-seed"]
