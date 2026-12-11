@@ -220,29 +220,41 @@ Job twice; `kubectl -n iris get hpa api` shows a CPU value (not `<unknown>`); `m
 ---
 
 ## Step 11 — CI with GitHub Actions + end-to-end test on kind
-The existing `python` and `frontend` jobs in `.github/workflows/ci.yml` are the quality stage. This step adds
-the next two stages to the same workflow instead of repeating lint and tests.
+The existing `python` and `frontend` jobs in `.github/workflows/ci.yml` are the quality stage. This step adds a check of
+the Kubernetes manifests and one job, `e2e-kind`, that builds the images once, tests them on a throwaway kind cluster
+and, on `main` only, pushes those same images to GHCR. So GHCR only holds images that passed the end-to-end test.
 
-- [ ] Stage 1 (quality): the existing `python` (ruff, mypy, pytest with integration) and `frontend` jobs, plus a
-      `kubectl kustomize` render of both overlays. `compose` stays as it is.
-- [ ] Stage 2 `images` (`needs: [python, frontend]`): build `iris-seeder` and `iris-api` with
-      `docker/build-push-action`, push to `ghcr.io/<owner>/iris-*:<commit SHA>` with `GITHUB_TOKEN`
-      (`permissions: packages: write`). Push only on `main`; on pull requests, build without pushing.
-      Make the GHCR packages public so kind and Argo CD can pull them without credentials.
-- [ ] Stage 3 `e2e-kind` (`needs: images`): `helm/kind-action` with `k8s/kind-config.yaml`, install ingress-nginx,
-      create `secrets.env` from `secrets.env.example`, point the dev overlay at the SHA-tagged images
-      (`kustomize edit set image`, on main) or at images loaded with `kind load` (on PRs), `kubectl apply -k`,
-      `kubectl wait` for the seeder Job (`condition=complete`) and the Deployments (`condition=available`),
-      then `make k8s-smoke` (curl on `/api`). On failure, print `kubectl get pods` and the pod logs.
-- [ ] Any failing step fails the workflow (no `continue-on-error`).
+- [ ] Stage 1 (quality): the existing `python` (ruff, mypy, pytest with integration) and `frontend` jobs, plus a new
+      `manifests` job: copy `secrets.env.example` to `secrets.env` in both overlays (the real files are gitignored, so
+      a clean checkout doesn't have them), then `kubectl kustomize` dev and prod. `compose` stays as it is and
+      doesn't block the push to GHCR.
+- [ ] Stage 2 `e2e-kind` (`needs: [python, frontend, manifests]`, `timeout-minutes: 30`), on pull requests and on `main`:
+      install pinned versions of kind and kubectl, create the dev `secrets.env` from `secrets.env.example`, then run the
+      same targets as locally: `make k8s-cluster k8s-build k8s-load k8s-deploy k8s-smoke`.
+- [ ] Last steps of `e2e-kind`, only for a push to `main` and only if the smoke test passed: log in to GHCR with
+      `GITHUB_TOKEN`, `docker tag` the tested `iris-seeder:dev` and `iris-api:dev` images as
+      `ghcr.io/portfolio-lucastg/iris-*:<commit SHA>` (GHCR needs the owner in lowercase) and `docker push` them. No rebuild.
+- [ ] Permissions: `contents: read` for the workflow, `packages: write` for `e2e-kind`, `persist-credentials: false` on its
+      checkout. A job can't have different permissions per event, so pull requests from branches of this repository also
+      get `packages: write`; accepted because the repository has a single maintainer.
+- [ ] On failure, print what is needed to debug: pods, events sorted by time, `describe pods`, logs of all containers and
+      of the ingress-nginx controller.
+- [ ] Any failing step fails the workflow (no `continue-on-error`), and nothing is pushed after a failure.
+- [ ] `concurrency`: a new push to a pull request cancels its older run; runs on `main` are never cancelled.
+- [ ] `LABEL org.opencontainers.image.source` (repository URL) in `seeder/Dockerfile` and `api/Dockerfile`, so GHCR links the
+      packages to this repository.
+- [ ] Update the comment about "Steps 11/12" in `k8s/overlays/prod/kustomization.yaml`: prod keeps the local `dev` tag.
 - [ ] Workflow status badge at the top of the README.
-- [ ] README `## Install and Setup`: how images are published (GHCR, tag = commit SHA) and how to run the cluster from
-      the published images instead of building them (`make k8s-deploy IMAGE_TAG=<sha>` skipping `k8s-build`/`k8s-load`;
-      add the `IMAGE_TAG` variable to the Makefile).
-- [ ] README: Mermaid diagram of the pipeline: push → python + frontend (lint/tests) → build + push to GHCR → e2e on kind.
+- [ ] README `## Install and Setup`: how images are published (GHCR, from `main`, tag = commit SHA) and which checks to mark
+      as required in the GitHub branch settings (`python`, `frontend`, `manifests`, `e2e-kind`). This is a manual
+      setting: without it a red pipeline doesn't block a merge.
+- [ ] README: Mermaid diagram of the pipeline: push → python + frontend + manifests → e2e on kind → push to GHCR
+      (`main` only).
 
-**Done when:** `make check` passes; a push to `main` runs all jobs green; the `ghcr.io/...:<sha>` images exist;
-breaking `/health` on a branch makes `e2e-kind` fail (try it, then revert).
+**Done when:** `make check` passes; a push to `main` runs all jobs green; the `ghcr.io/portfolio-lucastg/iris-*:<sha>`
+images exist; a forced failure is caught: on a branch with a pull request, changing the readiness probe path in
+`k8s/base/api/deployment.yaml` to `/wrong` makes `e2e-kind` fail and print the diagnostics, and nothing is pushed (try it,
+then revert). Breaking `/health` in the code doesn't work for this: the unit tests fail first and `e2e-kind` is skipped.
 
 ---
 
@@ -250,18 +262,27 @@ breaking `/health` on a branch makes `e2e-kind` fail (try it, then revert).
 - [ ] `make argocd`: installs Argo CD in the kind cluster (pinned version), waits until ready, applies
       `k8s/argocd/application.yaml`: an `Application` pointing at `k8s/overlays/dev` of this repository (`main`),
       namespace `iris`, `syncPolicy.automated` with `selfHeal: true` and `prune: true`, `CreateNamespace=true`.
-- [ ] The dev overlay uses the GHCR images (`ghcr.io/<owner>/iris-*`). `make k8s-deploy` keeps working locally
-      by setting the image back to the local `dev` tag before applying.
+- [ ] Make the `iris-seeder` and `iris-api` GHCR packages public (manual, once, in the GitHub package settings; the
+      organization must allow public packages) so kind and Argo CD can pull them without credentials. Document it in the
+      README, with the symptom when it is missing (`ImagePullBackOff`).
+- [ ] The dev overlay uses the GHCR images (`ghcr.io/portfolio-lucastg/iris-*`).
+- [ ] Makefile: `k8s-deploy` chooses the images at deploy time with `IMAGE_REGISTRY` (default empty) and `IMAGE_TAG`
+      (default `dev`), without changing tracked files. The defaults keep using the local images, so `make k8s-up` and the
+      `e2e-kind` job work as before.
+- [ ] README `## Install and Setup`: run the cluster from the published images instead of building them:
+      `make k8s-cluster`, then `make k8s-deploy IMAGE_REGISTRY=ghcr.io/portfolio-lucastg/ IMAGE_TAG=<sha>`.
 - [ ] Sync waves (`argocd.argoproj.io/sync-wave`): Postgres 0 → seeder Job 1 → API 2 (the frontend joins wave 2 in Step 15).
       The seeder Job gets `argocd.argoproj.io/sync-options: Replace=true` because a Job can't be updated in place.
 - [ ] Secret: Argo CD can't read the gitignored `secrets.env`, so the dev overlay stops generating the Secret and only
       references `iris-secrets`. `make argocd`, `make k8s-deploy` and the `e2e-kind` job create it from `secrets.env`
       (`kubectl create secret generic --from-env-file ... --dry-run=client -o yaml | kubectl apply -f -`).
       The prod overlay keeps its `secretGenerator`. No secret in git.
-- [ ] CI change: after `images` on `main`, a job runs `kustomize edit set image ...=<sha>` in `k8s/overlays/dev`,
+- [ ] CI change: after `e2e-kind` on `main`, a `deploy-tag` job runs `kustomize edit set image ...=<sha>` in `k8s/overlays/dev`,
       commits `[Plan] chore(deploy): use images <sha> [skip ci]` (no loop) and pushes with `contents: write`.
       CI never runs `kubectl` against a real cluster: Argo CD pulls the change (pull model). `e2e-kind` stays,
-      it only tests the manifests in a throwaway cluster.
+      it only deploys to a throwaway cluster.
+      Required checks (Step 11) can also reject this direct push to `main`: check it first and, if needed, allow the
+      bot to bypass them in the branch settings.
 - [ ] README `## Install and Setup`: `make argocd`, open the UI with `kubectl -n argocd port-forward svc/argocd-server 8443:443`
       (https://localhost:8443), get the admin password with
       `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d`,
@@ -271,10 +292,13 @@ breaking `/health` on a branch makes `e2e-kind` fail (try it, then revert).
 - [ ] README note: in a real setup the application repo and the manifests repo are separate (CI tag commits don't
       pollute the app history or trigger app CI, manifest access is restricted separately, one manifests repo can
       serve several apps and environments); here they share one repo to keep the evaluation simple.
-- [ ] README: Mermaid diagram of the GitOps flow: dev push → CI builds and pushes to GHCR → CI commits the new tag →
+- [ ] README: Mermaid diagram of the GitOps flow: dev push → CI builds, tests on kind and pushes to GHCR →
+      CI commits the new tag →
       Argo CD detects the change → syncs the cluster.
 
-**Done when:** `make check` passes; after `make k8s-cluster && make argocd`, the Application is `Synced` and `Healthy`;
+**Done when:** `make check` passes; on a fresh cluster, `make k8s-deploy` with `IMAGE_REGISTRY` and `IMAGE_TAG` set to a
+published SHA, then `make k8s-smoke`, prints `smoke OK`; after `make k8s-cluster && make argocd`,
+the Application is `Synced` and `Healthy`;
 a push to `main` ends with a CI tag commit and Argo CD rolling out that SHA with no `kubectl apply` from anyone;
 deleting the API Deployment by hand is undone by Argo CD.
 
@@ -310,7 +334,8 @@ deleting the API Deployment by hand is undone by Argo CD.
       A second Ingress routes `/` → `frontend`. Argo CD sync wave 2.
 - [ ] Makefile: `k8s-build` / `k8s-load` include `iris-frontend`; `k8s-smoke` also checks `http://localhost/` and
       `http://localhost/api/iris/virginica/150` (the same URLs as `make smoke`, without the port).
-- [ ] CI: the `images` job builds and pushes `iris-frontend`; the tag commit of Step 12 updates it too.
+- [ ] CI: the `e2e-kind` job also builds, tests and pushes `iris-frontend` (make its GHCR package public, as in
+      Step 12); the tag commit of Step 12 updates it too.
 - [ ] README: add the frontend to the cluster diagram (Ingress → frontend) and its URLs (`http://localhost`,
       port-forward `kubectl -n iris port-forward svc/frontend 8080:80`).
 - [ ] Update `README.md` with what this step changes for users (services, URLs, endpoints, commands, env vars).
@@ -322,7 +347,7 @@ deleting the API Deployment by hand is undone by Argo CD.
 
 ## Step 16 — Polish
 - [ ] README: architecture diagram (Mermaid), endpoints with examples, dev workflow, how to run tests.
-- [ ] CI green on GitHub (python, frontend, compose, images, e2e-kind, deploy-tag jobs).
+- [ ] CI green on GitHub (python, frontend, manifests, compose, e2e-kind, deploy-tag jobs).
 - [ ] Run `code-reviewer` on the whole repo (`git diff` against the first commit) and fix findings.
 - [ ] Update `README.md` with what this step changes for users (services, URLs, endpoints, commands, env vars).
 
