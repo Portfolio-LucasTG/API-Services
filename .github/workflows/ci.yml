@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Every run on main gets its own group
+# (run_id): in a shared group GitHub would still drop runs that are waiting.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   python:
     runs-on: ubuntu-latest
@@ -59,6 +68,74 @@ jobs:
         run: npm run test:unit
       - if: steps.exists.outputs.present == 'true'
         run: npm run build
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render the dev and prod overlays
+        run: |
+          for overlay in k8s/overlays/dev k8s/overlays/prod; do
+            cp "$overlay/secrets.env.example" "$overlay/secrets.env"
+            kubectl kustomize "$overlay" > /dev/null
+          done
+
+  e2e-kind:
+    runs-on: ubuntu-latest
+    needs: [python, frontend, manifests]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write   # push to GHCR; only used on main, but a job can't vary permissions per event
+    env:
+      KIND_VERSION: v0.33.0
+      KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+      KUBECTL_VERSION: v1.37.4
+      KUBECTL_SHA256: dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install kind and kubectl
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o kind "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          curl -fsSL --retry 3 -o kubectl "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$KIND_SHA256" kind "$KUBECTL_SHA256" kubectl | sha256sum -c -
+          sudo install -m 755 kind kubectl /usr/local/bin/
+      - run: cp k8s/overlays/dev/secrets.env.example k8s/overlays/dev/secrets.env
+      - name: Build, deploy to kind and smoke test
+        # Below the job's 30 minutes: a hang fails this step, so Diagnostics still runs.
+        timeout-minutes: 20
+        run: make k8s-cluster k8s-build k8s-load k8s-deploy k8s-smoke
+      - name: Diagnostics
+        if: failure()
+        run: |
+          set +e   # print as much as possible, even if one command fails
+          kubectl get pods -A -o wide
+          kubectl -n iris get events --sort-by=.lastTimestamp
+          kubectl -n iris describe pods
+          for pod in $(kubectl -n iris get pods -o name); do
+            kubectl -n iris logs "$pod" --all-containers --prefix
+          done
+          kubectl -n ingress-nginx logs deployment/ingress-nginx-controller
+          exit 0
+      - name: Push the tested images to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in iris-seeder iris-api; do
+            target="ghcr.io/portfolio-lucastg/$image:$GITHUB_SHA"   # GHCR needs the owner in lowercase
+            # A re-run must not replace an image already published for this commit.
+            if docker manifest inspect "$target" > /dev/null 2>&1; then
+              echo "$target already exists, not pushing"
+              continue
+            fi
+            docker tag "$image:dev" "$target"
+            docker push "$target"
+          done
 
   compose:
     runs-on: ubuntu-latest

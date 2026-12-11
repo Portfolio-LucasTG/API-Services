@@ -13,7 +13,7 @@ METRICS_SERVER_VERSION := v0.9.1
 # API checks shared by `smoke` (Compose) and `k8s-smoke` (kind Ingress); $(1) = API base URL.
 define smoke_api
 	curl -fsS --retry 10 --retry-delay 2 --retry-all-errors $(1)/health
-	curl -fsS "$(1)/iris/setosa?page=1" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"]==50 and len(d["items"])==10, d'
+	curl -fsS --retry 10 --retry-delay 2 --retry-all-errors "$(1)/iris/setosa?page=1" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"]==50 and len(d["items"])==10, d'
 endef
 
 .PHONY: help setup format lint typecheck test test-integration check up down logs smoke clean \
@@ -92,6 +92,13 @@ k8s-cluster: ## kind cluster (created only if missing) + ingress-nginx + metrics
 		$(KUBECTL) -n kube-system patch deployment metrics-server --type=json \
 			-p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
 	$(KUBECTL) -n ingress-nginx rollout status deployment/ingress-nginx-controller --timeout=300s
+	@# The admission webhook rejects Ingresses until its patch Job (deleted when done) has set the CA bundle.
+	@for i in $$(seq 60); do \
+		[ -n "$$($(KUBECTL) get validatingwebhookconfiguration ingress-nginx-admission -o jsonpath='{.webhooks[0].clientConfig.caBundle}')" ] \
+			&& { echo "ingress-nginx admission webhook ready"; exit 0; }; \
+		sleep 2; \
+	done; \
+	echo "timed out waiting for the ingress-nginx admission webhook" >&2; exit 1
 	$(KUBECTL) -n kube-system rollout status deployment/metrics-server --timeout=300s
 
 k8s-build: ## Build the seeder and API images (tag dev)
